@@ -7,8 +7,9 @@ android {
         applicationId "com.youngsing.karaoke"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        // scripts/build_apk.ps1 passes a rising code so every build installs over the previous one
+        versionCode((project.findProperty('ysVersionCode') ?: '1') as int)
+        versionName project.findProperty('ysVersionName') ?: "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +17,24 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // Release key lives outside the repo (data\android, included in Young Sing backups);
+    // build_apk.ps1 passes the properties file with -PysKeystoreProps=...
+    def ksProps = new Properties()
+    def ksFile = project.findProperty('ysKeystoreProps') ? file(project.findProperty('ysKeystoreProps')) : null
+    if (ksFile != null && ksFile.exists()) ksFile.withInputStream { ksProps.load(it) }
+    signingConfigs {
+        release {
+            if (ksProps['storeFile']) {
+                storeFile file(ksProps['storeFile'])
+                storePassword ksProps['storePassword']
+                keyAlias ksProps['keyAlias']
+                keyPassword ksProps['keyPassword']
+            }
+        }
+    }
     buildTypes {
         release {
+            if (ksProps['storeFile']) signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

@@ -201,6 +201,60 @@ export class Scorer {
     return out
   }
 
+  /** Original melody (midi, current key) at song time t, linearly interpolated; null = unvoiced. */
+  private refAt(t: number): number | null {
+    const r = this.ref
+    if (!r) return null
+    const x = t / r.hop
+    const i = Math.floor(x)
+    const a = r.contour[i]
+    const b = r.contour[i + 1]
+    if (a == null || b == null) return null
+    return a + (b - a) * (x - i) + this.keyShift
+  }
+
+  /**
+   * Is the mic hearing the original singer from the speakers (guide vocal bleeding in)?
+   * A person never follows the recording's micro pitch movement (vibrato phase, scoops) frame by
+   * frame; a loudspeaker reproduces it exactly, at one constant delay. So: on held notes, find the
+   * single delay at which the voice line matches the original line (shape and level) on most notes.
+   */
+  bleed(fromT = -Infinity): { suspect: boolean; notes: number; matched: number; lagMs: number | null } {
+    const LAGS = Array.from({ length: 31 }, (_, i) => (i - 15) * 0.01)
+    const hits = new Array(LAGS.length).fill(0)
+    let notes = 0
+    if (this.ref) {
+      for (const n of this.notes) {
+        if (n.e - n.s < 0.35 || n.e < fromT) continue
+        const fr = this.span(n.s, n.e)
+        if (!fr) continue
+        const body = fr.filter((f) => f.m != null && f.t >= n.s + 0.06 && f.t <= n.e - 0.04)
+        if (body.length < 15) continue
+        // only notes where the original itself moves (vibrato, scoops) can prove anything
+        const own = body.map((f) => this.refAt(f.t)).filter((v): v is number => v != null)
+        if (own.length < 15 || std(own) * 100 < 6) continue
+        notes++
+        LAGS.forEach((lag, li) => {
+          const u: number[] = []
+          const r: number[] = []
+          for (const f of body) {
+            const rv = this.refAt(f.t - lag)
+            if (rv != null) {
+              u.push(f.m!)
+              r.push(rv)
+            }
+          }
+          if (u.length < 15) return
+          const mad = med(u.map((x, i) => Math.abs(x - r[i]))) * 100
+          if (mad < 25 && pearson(u, r) > 0.8) hits[li]++
+        })
+      }
+    }
+    const best = hits.indexOf(Math.max(...hits))
+    const matched = notes ? hits[best] : 0
+    return { suspect: notes >= 4 && matched / notes >= 0.6, notes, matched, lagMs: matched ? Math.round(LAGS[best] * 1000) : null }
+  }
+
   analyze(): SkillReport {
     const notes = this.notes
     // ---- timing: first sung frame of each phrase vs the original's entry

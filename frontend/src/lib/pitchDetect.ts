@@ -79,6 +79,30 @@ class YinPitch extends AudioWorkletProcessor {
   }
 }
 registerProcessor('yin-pitch', YinPitch);
+
+// Raw input tap (recording / latency measurement): posts ~85 ms blocks with the context time
+// of their first sample. Silent until told to run, so it costs nothing when unused.
+class PcmTap extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.on = false; this.buf = new Float32Array(4096); this.n = 0; this.t0 = 0;
+    this.port.onmessage = (e) => { this.on = !!e.data.on; this.n = 0; };
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!this.on || !ch) return true;
+    for (let i = 0; i < ch.length; i++) {
+      if (this.n === 0) this.t0 = currentTime + i / sampleRate;
+      this.buf[this.n++] = ch[i];
+      if (this.n === this.buf.length) {
+        this.port.postMessage({ t0: this.t0, x: this.buf }, [this.buf.buffer]);
+        this.buf = new Float32Array(4096); this.n = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('pcm-tap', PcmTap);
 `
 
 export interface PitchFrame {
@@ -119,6 +143,10 @@ export class PitchInput {
   monitor: GainNode
   inputLatency = 0
   onFrame: (f: PitchFrame) => void = () => {}
+  /** Raw input blocks while `tap(true)`: t0 = context time of x[0]. */
+  onPcm: ((t0: number, x: Float32Array) => void) | null = null
+  private tapNode: AudioWorkletNode | null = null
+  private tapping = false
 
   constructor(ctx: AudioContext) {
     this.ctx = ctx
@@ -134,7 +162,24 @@ export class PitchInput {
     this.node.port.onmessage = (e) => this.onFrame(e.data)
     src.connect(this.node)
     src.connect(this.monitor)
+    this.tapNode = new AudioWorkletNode(this.ctx, 'pcm-tap', { numberOfInputs: 1, numberOfOutputs: 0 })
+    this.tapNode.port.onmessage = (e) => this.onPcm?.(e.data.t0, e.data.x)
+    this.tapNode.port.postMessage({ on: this.tapping })
+    src.connect(this.tapNode)
     this.source = src
+  }
+
+  /** Start/stop delivering raw input to `onPcm` (survives a mic/device switch). */
+  tap(on: boolean) {
+    this.tapping = on
+    this.tapNode?.port.postMessage({ on })
+  }
+
+  /** Test hook: any node as the "microphone" (e.g. a delayed copy of the speaker signal). */
+  async startNode(node: AudioNode) {
+    this.stopStream()
+    await this.attach(node)
+    this.inputLatency = 0
   }
 
   async startMic(deviceId?: string) {
@@ -184,6 +229,9 @@ export class PitchInput {
     this.node?.port.close()
     this.node?.disconnect()
     this.node = null
+    this.tapNode?.port.close()
+    this.tapNode?.disconnect()
+    this.tapNode = null
     this.source = null
   }
 

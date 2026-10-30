@@ -1024,6 +1024,35 @@ canvas.roll {
   width: 2px;
   background: rgba(255, 255, 255, 0.75);
 }
+.fx-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 14px 20px;
+}
+.fx-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fx-slider input {
+  width: 100%;
+}
+.bleed-warn {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(60, 20, 20, 0.92);
+  border: 1px solid rgba(255, 122, 107, 0.6);
+  color: #ffd6d0;
+  font-size: 0.9rem;
+  z-index: 3;
+}
 .skills {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));

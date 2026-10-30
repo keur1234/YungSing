@@ -16,7 +16,8 @@ from . import __version__, db, storage
 from .config import config
 
 MEDIA_KINDS = ("originals", "stems", "previews", "work")
-META_KINDS = ("covers",)
+# android = the APK signing key: losing it means the phone app can no longer be updated in place
+META_KINDS = ("covers", "android")
 
 
 def create(include_media: bool = False, prefix: str = "youngsing-backup") -> Path:

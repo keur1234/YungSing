@@ -11,7 +11,7 @@ from pathlib import Path
 from .config import config
 
 KINDS = ("originals", "work", "stems", "previews", "renders", "exports", "covers", "incoming", "logs",
-         "backups", "models", "trash")
+         "backups", "models", "trash", "android")
 _SAFE = re.compile(r"^[A-Za-z0-9_.\-]+$")
 
 

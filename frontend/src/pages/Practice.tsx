@@ -10,6 +10,9 @@ import { OFFLINE } from '../lib/offline'
 import { hzToMidi, micSupport, midiName, PitchInput, type PitchFrame } from '../lib/pitchDetect'
 import { Scorer, type MelodyNote, type Reference, type SkillReport, type Summary } from '../lib/practiceScore'
 import { VoiceTracker } from '../lib/voiceTrack'
+import { measureLatency, type LatencyResult } from '../lib/calibrate'
+import { deleteTake, getTake, listTakes, saveTake, TakeRecorder, type Take, type TakeInfo } from '../lib/takes'
+import TakeStudio from '../components/TakeStudio'
 import { LyricLineView, lyricView } from './Player'
 
 interface PitchData {
@@ -25,6 +28,8 @@ interface TrailPt {
   m: number | null
   ok: boolean
 }
+
+type SummaryFull = Summary & { skills: SkillReport; bleed: boolean }
 
 const PAST = 2.5
 const FUTURE = 4.5
@@ -58,6 +63,18 @@ export default function Practice() {
   const [octaveFree, setOctaveFree] = useLocalStorage('ys.octaveFree', true)
   const [calibMs, setCalibMs] = useLocalStorage('ys.micCalibMs', 0)
   const [singer, setSinger] = useLocalStorage('ys.singer', '')
+  const [headphones, setHeadphones] = useLocalStorage('ys.headphones', false)
+  const [bleedWarn, setBleedWarn] = useState(false)
+  const [calibOpen, setCalibOpen] = useState(false)
+  const [record, setRecord] = useLocalStorage('ys.recordTakes', true)
+  const recordRef = useRef(record)
+  recordRef.current = record
+  const recRef = useRef<TakeRecorder | null>(null)
+  const [lastTake, setLastTake] = useState<Take | null>(null)
+  const [openTake, setOpenTake] = useState<Take | null>(null)
+  const [takesOpen, setTakesOpen] = useState(false)
+  useEffect(() => micRef.current?.tap(record), [record, micState])
+  const lastBleedCheck = useRef(0)
   const [key, setKey] = useState(0)
   const [tempo, setTempo] = useState(1)
   const tempoRef = useRef(1)
@@ -74,7 +91,7 @@ export default function Practice() {
     gate: number
   }>({ target: null, user: null, cents: null, ok: false, rms: 0, loud: null, gate: 0 })
   const [score, setScore] = useState<Summary | null>(null)
-  const [summary, setSummary] = useState<(Summary & { skills: SkillReport }) | null>(null)
+  const [summary, setSummary] = useState<SummaryFull | null>(null)
   const [vocalDb, setVocalDb] = useState<Float32Array | null>(null)
   const tracker = useRef(new VoiceTracker())
   const [history, setHistory] = useState<{ best: number | null; recent: any[] } | null>(null)
@@ -91,7 +108,15 @@ export default function Practice() {
     const ac = new AbortController()
     const eng = new StemEngine(['instrumental', 'vocals'])
     engRef.current = eng
-    ;(window as any).__ysPractice = { engine: eng, scorer: () => scorerRef.current, startTestInput, summary: () => scorerRef.current?.summary(), finish: () => finish() }
+    ;(window as any).__ysPractice = {
+      engine: eng,
+      scorer: () => scorerRef.current,
+      startTestInput,
+      summary: () => scorerRef.current?.summary(),
+      finish: () => finishRef.current(),
+      recorder: () => recRef.current,
+      mic: () => micRef.current,
+    }
     ;(async () => {
       try {
         const [s, l] = await Promise.all([get(`/api/songs/${songId}`), get<Lyrics>(`/api/songs/${songId}/lyrics`)])
@@ -103,7 +128,8 @@ export default function Practice() {
         await eng.load({ instrumental: `${base}/instrumental.flac`, vocals: `${base}/vocals.flac` }, setLoadProg, ac.signal)
         if (cancelled) return
         setDur(eng.duration)
-        eng.onEnded = () => finish()
+        eng.onEnded = () => finishRef.current()
+        recRef.current = new TakeRecorder(eng.ctx.sampleRate)
         const vb = eng.stems.get('vocals')?.buffer
         if (vb) setVocalDb(levelCurve(vb, REF_HOP))
         setReady(true)
@@ -172,6 +198,11 @@ export default function Practice() {
   useEffect(() => micRef.current?.setMonitor(monitor), [monitor, micState])
 
   // ---------------- microphone
+  /** Delay from "song scheduled" to "your voice arrives in the graph": speakers + mic + calibration. */
+  const latency = () => {
+    const eng = engRef.current!
+    return ((eng.ctx as any).outputLatency || eng.ctx.baseLatency || 0) + (micRef.current?.inputLatency || 0) + calibRef.current / 1000
+  }
   const onFrame = useCallback((f: PitchFrame) => {
     const eng = engRef.current
     const sc = scorerRef.current
@@ -179,15 +210,35 @@ export default function Practice() {
     for (const v of tracker.current.push(f)) {
       let r: ReturnType<Scorer['add']> | null = null
       if (eng && eng.playing && sc) {
-        const lat = ((eng.ctx as any).outputLatency || eng.ctx.baseLatency || 0) + (micRef.current?.inputLatency || 0) + calibRef.current / 1000
-        const t = eng.positionAtContextTime(v.t - lat) * tempoRef.current
+        const t = eng.positionAtContextTime(v.t - latency()) * tempoRef.current
         r = sc.add(t, v.midi, v.db)
+        recRef.current?.pushFrame(t, v.midi)
         trail.current.push({ t, m: r.userMidi ?? v.midi, ok: r.ok })
         if (trail.current.length > 4000) trail.current.splice(0, 1000)
       }
       lastFrame.current = { f: { ...f, t: v.t, f0: v.midi != null ? 440 * 2 ** ((v.midi - 69) / 12) : 0 }, r, at: performance.now() }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+  /** Raw mic audio → the take, placed on the song timeline with the same delay the scorer uses. */
+  const onPcm = useCallback((t0: number, x: Float32Array) => {
+    const eng = engRef.current
+    const rec = recRef.current
+    if (!eng?.playing || !rec || !recordRef.current) return
+    const sr = eng.ctx.sampleRate
+    const tt = t0 - latency()
+    const skip = tt < eng.startedAt ? Math.ceil((eng.startedAt - tt) * sr) : 0 // before the music started
+    if (skip >= x.length) return
+    rec.pushPcm(skip ? x.subarray(skip) : x, eng.positionAtContextTime(tt + skip / sr))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const newMic = () => {
+    const m = new PitchInput(engRef.current!.ctx)
+    m.onFrame = onFrame
+    m.onPcm = onPcm
+    m.tap(recordRef.current)
+    return m
+  }
   const calibRef = useRef(calibMs)
   calibRef.current = calibMs
 
@@ -197,15 +248,17 @@ export default function Practice() {
     setMicErr(null)
     try {
       const eng = engRef.current!
-      if (!micRef.current) {
-        micRef.current = new PitchInput(eng.ctx)
-        micRef.current.onFrame = onFrame
-      }
+      if (!micRef.current) micRef.current = newMic()
       if (eng.ctx.state === 'suspended') await eng.ctx.resume()
       tracker.current = new VoiceTracker() // new mic / room: learn its noise floor again
       await micRef.current.startMic(id || undefined)
       micRef.current.setMonitor(monitor)
       setMicState('on')
+      if (!headphones && guide > 0.05) {
+        // through speakers the mic would hear the original singer and score it as you
+        setGuide(0)
+        toast('ปิดเสียงร้องไกด์ระหว่างเปิดไมค์ เพื่อไม่ให้ไมค์ได้ยินเสียงต้นฉบับ — ถ้าใส่หูฟัง ติ๊ก “ใส่หูฟัง” ในตัวเลือกแล้วเปิดไกด์คืนได้', 'info')
+      }
       const list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput')
       setDevices(list)
     } catch (e: any) {
@@ -227,10 +280,7 @@ export default function Practice() {
   /** Test hook: use a recorded take instead of the microphone (it plays in sync with the song). */
   async function startTestInput(url: string) {
     const eng = engRef.current!
-    if (!micRef.current) {
-      micRef.current = new PitchInput(eng.ctx)
-      micRef.current.onFrame = onFrame
-    }
+    if (!micRef.current) micRef.current = newMic()
     const buf = await fetchAudio(url, eng.ctx)
     tracker.current = new VoiceTracker()
     await eng.play(0)
@@ -256,10 +306,15 @@ export default function Practice() {
     engRef.current?.pause()
     setPlaying(false)
   }
+  const newTake = () => {
+    const eng = engRef.current
+    if (eng) recRef.current = new TakeRecorder(eng.ctx.sampleRate)
+  }
   const restart = () => {
     scorerRef.current?.reset()
     trail.current = []
     setSummary(null)
+    newTake()
     engRef.current?.seek(loopLineRange()?.[0] ?? 0)
   }
   const seekSong = (t: number) => engRef.current?.seek(Math.max(0, t) / tempoRef.current)
@@ -268,9 +323,24 @@ export default function Practice() {
     setPlaying(false)
     const sc = scorerRef.current
     const s = sc?.summary()
+    // keep what was sung, even without a score (e.g. a song with no extracted melody yet)
+    const rec = recRef.current
+    if (rec && rec.seconds >= 8) {
+      const take = rec.finish({ songId, title: song?.title || '', score: s?.notesTotal ? s.score : null, key, tempo })
+      if (take)
+        saveTake(take)
+          .then((removed) => {
+            setLastTake(take)
+            if (removed) toast(`ลบเสียงที่อัดเก่าสุด ${removed} รายการ (เก็บไว้ 15 รายการล่าสุด)`, 'info')
+          })
+          .catch((e) => toast(`เก็บเสียงที่อัดไม่สำเร็จ: ${e.message || e}`, 'error'))
+    }
+    newTake()
     if (!sc || !s || !s.notesTotal) return
-    setSummary({ ...s, skills: sc.analyze() })
+    setSummary({ ...s, skills: sc.analyze(), bleed: sc.bleed().suspect })
   }
+  const finishRef = useRef(finish)
+  finishRef.current = finish
 
   // practise one lyric line in a loop
   const loopLineRange = (): [number, number] | null => {
@@ -363,6 +433,10 @@ export default function Practice() {
           gate: 10 ** (tracker.current.gate().on / 20),
         })
         if (scorerRef.current && eng.playing) setScore(scorerRef.current.summary())
+        if (scorerRef.current && eng.playing && tNow - lastBleedCheck.current > 4000) {
+          lastBleedCheck.current = tNow
+          setBleedWarn(scorerRef.current.bleed(now - 30).suspect)
+        }
       }
       const dpr = window.devicePixelRatio || 1
       const w = c.clientWidth
@@ -458,7 +532,7 @@ export default function Practice() {
   const view = useMemo(() => lyricView(lines, pos), [lines, pos])
   const hasWords = lines.some((l) => l.words?.length) && lyrics?.word_timing !== 'none'
 
-  const saveSession = async (s: Summary & { skills: SkillReport }) => {
+  const saveSession = async (s: SummaryFull) => {
     const skills = Object.fromEntries(Object.entries(s.skills).map(([k, v]) => [k, v.score]))
     try {
       const r = await post('/api/practice/sessions', {
@@ -471,7 +545,7 @@ export default function Practice() {
         key_shift: key,
         tempo,
         sung_seconds: s.sungSeconds,
-        details: { level, octaveFree, calibMs, userLow: s.userLow, userHigh: s.userHigh, suggestShift: s.suggestShift, skills },
+        details: { level, octaveFree, calibMs, userLow: s.userLow, userHigh: s.userHigh, suggestShift: s.suggestShift, skills, bleed: s.bleed },
       })
       setHistory(r)
       toast('บันทึกผลการฝึกแล้ว', 'ok')
@@ -567,6 +641,17 @@ export default function Practice() {
                   </div>
                 )}
               </div>
+              {bleedWarn && micState === 'on' && (
+                <div className="bleed-warn" role="alert">
+                  <IAlert size={18} />
+                  <div style={{ flex: 1 }}>ไมค์ได้ยินเสียงนักร้องต้นฉบับจากลำโพง — คะแนนช่วงนี้อาจไม่ใช่เสียงคุณ</div>
+                  {guide > 0 && (
+                    <button className="btn sm" onClick={() => setGuide(0)}>
+                      ปิดเสียงไกด์
+                    </button>
+                  )}
+                </div>
+              )}
               {score && score.notesTotal > 0 && (
                 <div className="live-score">
                   <div className="tiny muted">คะแนน</div>
@@ -710,6 +795,15 @@ export default function Practice() {
           <label className="ctl-group small" title="ผู้หญิงร้องเพลงผู้ชาย (หรือกลับกัน) ห่างกัน 1 อ็อกเทฟก็นับว่าตรง">
             <input type="checkbox" checked={octaveFree} onChange={(e) => setOctaveFree(e.target.checked)} /> ไม่สนอ็อกเทฟ
           </label>
+          <label className="ctl-group small" title="ใส่หูฟังแล้ว ไมค์จะไม่ได้ยินเสียงไกด์ — เปิดเสียงร้องไกด์ระหว่างฝึกได้">
+            <input type="checkbox" checked={headphones} onChange={(e) => setHeadphones(e.target.checked)} /> ใส่หูฟัง
+          </label>
+          <label className="ctl-group small" title="เก็บเสียงร้องไว้ในเครื่องนี้ เพื่อฟังย้อนพร้อมดนตรีและใส่เอฟเฟกต์">
+            <input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} /> อัดเสียงไว้ฟังย้อน
+          </label>
+          <button className="btn sm" onClick={() => setTakesOpen(true)}>
+            เสียงที่อัดไว้
+          </button>
           {lines.length > 0 && (
             <div className="ctl-group">
               <span className="lbl">ฝึกท่อน</span>
@@ -734,6 +828,11 @@ export default function Practice() {
             <button className="btn icon sm ghost" onClick={() => setCalibMs(calibMs + 10)}>
               +
             </button>
+            {sup.ok && (
+              <button className="btn sm" onClick={() => setCalibOpen(true)}>
+                วัดอัตโนมัติ
+              </button>
+            )}
           </div>
         </div>
         )}
@@ -751,6 +850,40 @@ export default function Practice() {
         )}
       </div>
 
+      {takesOpen && (
+        <Modal onClose={() => setTakesOpen(false)}>
+          <TakeList
+            songId={songId}
+            onOpen={async (id) => {
+              const t = await getTake(id)
+              if (!t) return toast('ไม่พบไฟล์เสียงนี้แล้ว', 'error')
+              pause()
+              setTakesOpen(false)
+              setOpenTake(t)
+            }}
+            onClose={() => setTakesOpen(false)}
+          />
+        </Modal>
+      )}
+      {calibOpen && (
+        <Modal onClose={() => setCalibOpen(false)}>
+          <CalibrateDialog
+            run={async (signal) => {
+              const eng = engRef.current!
+              if (eng.playing) pause()
+              if (micState !== 'on') await startMic()
+              if (!micRef.current) throw new Error('เปิดไมโครโฟนไม่สำเร็จ')
+              return measureLatency(eng.ctx, micRef.current, { signal })
+            }}
+            onApply={(ms) => {
+              setCalibMs(ms)
+              setCalibOpen(false)
+              toast(`ตั้งชดเชยดีเลย์ไมค์เป็น ${ms} ms แล้ว`, 'ok')
+            }}
+            onClose={() => setCalibOpen(false)}
+          />
+        </Modal>
+      )}
       {summary && (
         <Modal onClose={() => setSummary(null)}>
           <h2 style={{ marginBottom: 4 }}>สรุปการฝึกร้อง</h2>
@@ -780,6 +913,11 @@ export default function Practice() {
               )}
             </dl>
           </div>
+          {summary.bleed && (
+            <div className="note" style={{ marginBottom: 10 }}>
+              <IAlert size={18} /> ระบบได้ยินเสียงนักร้องต้นฉบับจากลำโพงเข้าไมค์ คะแนนรอบนี้อาจสูงเกินจริง — ใส่หูฟัง หรือปิดเสียงร้องไกด์แล้วลองใหม่
+            </div>
+          )}
           {summary.tendency && (
             <div className={`note ${summary.tendency === 'ok' ? 'info' : ''}`} style={{ marginBottom: 10 }}>
               {summary.tendency === 'ok'
@@ -808,6 +946,11 @@ export default function Practice() {
             </div>
           )}
           <SkillPanel skills={summary.skills} />
+          {lastTake && (
+            <button className="btn" style={{ width: '100%', marginBottom: 12 }} onClick={() => setOpenTake(lastTake)}>
+              <IPlay size={16} /> ฟังเสียงที่อัด (ใส่ Reverb / Echo / Pitch ได้)
+            </button>
+          )}
           <label className="field" style={{ marginBottom: 12 }}>
             ชื่อผู้ร้อง (บันทึกคะแนน)
             <input className="input" value={singer} maxLength={40} onChange={(e) => setSinger(e.target.value)} />
@@ -833,6 +976,140 @@ export default function Practice() {
           </div>
         </Modal>
       )}
+      {/* last, so it stacks above the summary it was opened from */}
+      {openTake && (
+        <Modal wide onClose={() => setOpenTake(null)}>
+          <TakeStudio
+            take={openTake}
+            notes={pitch?.notes || []}
+            music={
+              openTake.key === key && Math.abs(openTake.tempo - tempo) < 1e-6 && engRef.current
+                ? { instrumental: engRef.current.stems.get('instrumental')?.buffer ?? null, vocals: engRef.current.stems.get('vocals')?.buffer ?? null }
+                : null
+            }
+            onClose={() => setOpenTake(null)}
+          />
+        </Modal>
+      )}
+    </div>
+  )
+}
+
+function TakeList({ songId, onOpen, onClose }: { songId: string; onOpen: (id: string) => void; onClose: () => void }) {
+  const [items, setItems] = useState<TakeInfo[] | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const load = () =>
+    listTakes(songId)
+      .then(setItems)
+      .catch((e) => setErr(e.message || String(e)))
+  useEffect(() => {
+    load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [songId])
+  return (
+    <div>
+      <h2 style={{ marginBottom: 4 }}>เสียงที่อัดไว้</h2>
+      <div className="tiny muted" style={{ marginBottom: 12 }}>
+        เก็บในเครื่องนี้เท่านั้น (15 รายการล่าสุดของทุกเพลง) — จบเพลงหรือกด “ดูสรุปผล” เพื่อเก็บเสียงรอบนั้น
+      </div>
+      {err && <div className="error-box">{err}</div>}
+      {items && !items.length && <div className="muted small">ยังไม่มีเสียงที่อัดของเพลงนี้</div>}
+      <div className="col" style={{ gap: 6 }}>
+        {items?.map((t) => (
+          <div key={t.id} className="row" style={{ gap: 8 }}>
+            <button className="btn" style={{ flex: 1, justifyContent: 'flex-start' }} onClick={() => onOpen(t.id)}>
+              <IPlay size={14} /> {new Date(t.createdAt).toLocaleString('th-TH')} · {t.seconds} วิ
+              {t.score != null ? ` · ${Math.round(t.score)} คะแนน` : ''}
+              {t.key || t.tempo !== 1 ? ` · คีย์ ${t.key > 0 ? '+' : ''}${t.key} ${t.tempo.toFixed(2)}x` : ''}
+            </button>
+            <button
+              className="btn icon ghost"
+              title="ลบ"
+              onClick={async () => {
+                await deleteTake(t.id)
+                load()
+              }}
+            >
+              ✕
+            </button>
+          </div>
+        ))}
+      </div>
+      <div className="row" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
+        <button className="btn ghost" onClick={onClose}>
+          ปิด
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function CalibrateDialog({
+  run,
+  onApply,
+  onClose,
+}: {
+  run: (signal: AbortSignal) => Promise<LatencyResult>
+  onApply: (ms: number) => void
+  onClose: () => void
+}) {
+  const [state, setState] = useState<'idle' | 'running' | 'done' | 'error'>('idle')
+  const [res, setRes] = useState<LatencyResult | null>(null)
+  const [msg, setMsg] = useState('')
+  const ac = useRef<AbortController | null>(null)
+  useEffect(() => () => ac.current?.abort(), [])
+  const go = async () => {
+    ac.current = new AbortController()
+    setState('running')
+    try {
+      setRes(await run(ac.current.signal))
+      setState('done')
+    } catch (e: any) {
+      if (e?.name === 'AbortError') return
+      setMsg(e.message || String(e))
+      setState('error')
+    }
+  }
+  return (
+    <div>
+      <h2 style={{ marginBottom: 8 }}>วัดดีเลย์ไมค์อัตโนมัติ</h2>
+      <ol className="small" style={{ paddingLeft: 18, lineHeight: 1.7, marginBottom: 12 }}>
+        <li>
+          <b>ถอดหูฟัง</b> เปิดลำโพงพอได้ยินชัด แล้ววางไมค์ (หรือมือถือ) ให้ใกล้ลำโพง
+        </li>
+        <li>กด “เริ่มวัด” แล้วเงียบไว้ ระบบจะเล่นเสียงบี๊บ 8 ครั้ง (ประมาณ 5 วินาที)</li>
+        <li className="muted">ถ้าต้องใส่หูฟัง: ปรบมือหรือพูด “ตะ” ให้ตรงกับเสียงบี๊บแต่ละครั้ง</li>
+      </ol>
+      {state === 'running' && (
+        <div className="row muted" style={{ marginBottom: 12 }}>
+          <div className="spinner" /> กำลังฟังเสียงบี๊บ…
+        </div>
+      )}
+      {state === 'error' && (
+        <div className="error-box" style={{ marginBottom: 12 }}>
+          <IAlert size={18} /> {msg}
+        </div>
+      )}
+      {state === 'done' && res && (
+        <div className="note info" style={{ marginBottom: 12 }}>
+          ดีเลย์รวมลำโพง → ไมค์ {res.totalMs} ms (ได้ยิน {res.found}/{res.beeps} ครั้ง, คลาดกัน ±{Math.round(res.spreadMs / 2)} ms) → ชดเชยเพิ่ม{' '}
+          <b>{res.calibMs} ms</b>
+        </div>
+      )}
+      <div className="row" style={{ justifyContent: 'flex-end' }}>
+        <button className="btn ghost" onClick={onClose}>
+          ปิด
+        </button>
+        {state === 'done' && res ? (
+          <button className="btn primary" onClick={() => onApply(res.calibMs)}>
+            ใช้ค่านี้
+          </button>
+        ) : (
+          <button className="btn primary" disabled={state === 'running'} onClick={go}>
+            {state === 'error' ? 'ลองใหม่' : 'เริ่มวัด'}
+          </button>
+        )}
+      </div>
     </div>
   )
 }

@@ -41,4 +41,6 @@
     <!-- Practice mode: microphone for pitch scoring (asked at runtime when you tap "เปิดไมค์") -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Saving recorded takes to Documents on Android 10 and older (newer versions need no permission) -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 </manifest>
