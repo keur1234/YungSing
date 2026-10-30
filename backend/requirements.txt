@@ -1,0 +1,20 @@
+# Young Sing backend (Python 3.11 recommended on Windows)
+# PyTorch is installed separately by scripts/install.ps1 (CUDA or CPU build), see README.
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30
+pydantic>=2.7
+anyio>=4
+numpy>=1.26
+scipy>=1.12
+soundfile>=0.12
+pyyaml>=6
+cryptography>=42        # home HTTPS certificate (phones need HTTPS for the microphone)
+# AI providers
+demucs==4.0.1
+faster-whisper>=1.1,<2
+huggingface_hub>=0.24
+# word-level forced alignment (MMS aligner from torchaudio) + Thai word segmentation / romanisation
+uroman>=1.3
+pythainlp>=5.0
+# practice mode: singer melody extraction (CREPE weights ship inside the package → offline)
+torchcrepe>=0.0.24

@@ -1,0 +1,17 @@
+.venv/
+data/
+testrun/
+testdata/
+config.toml
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+dist/
+# Android app: dependencies, build output and the exported song bundle (copyrighted media)
+mobile/node_modules/
+mobile/www/
+mobile/offline/
+mobile/android/keystore.properties
+*.jks
+*.keystore

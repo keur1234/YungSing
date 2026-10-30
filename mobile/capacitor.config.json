@@ -1,0 +1,14 @@
+{
+  "appId": "com.youngsing.karaoke",
+  "appName": "Young Sing",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#111111"
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "native",
+      "style": "DARK"
+    }
+  }
+}

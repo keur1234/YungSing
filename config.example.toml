@@ -1,0 +1,32 @@
+# Young Sing configuration — copy to config.toml and edit. No secrets are required.
+# The admin PIN is generated on first start into data/secrets.json if you leave it empty.
+
+[server]
+host = "127.0.0.1"          # localhost only (default, safest). Use scripts\start.ps1 -Lan for Wi-Fi devices
+port = 8765
+https_port = 8443           # LAN mode also serves HTTPS here (phones need HTTPS to use the microphone)
+https_enabled = true        # uses a private "Young Sing Home CA" created in data/certs (install ca.crt on phones)
+lan_mode = false            # true = listen on 0.0.0.0 so phones/TVs in the house can connect
+trust_localhost_admin = true  # the computer running Young Sing is Creator/admin without a PIN
+
+[storage]
+data_dir = "data"           # originals, stems, previews, renders, exports, models, db, logs, backups
+max_upload_mb = 2048
+min_free_gb = 2.0           # jobs are refused when free disk space would drop below this
+
+[auth]
+admin_pin = ""              # empty = auto-generate (see data/secrets.json)
+
+[ai]
+device = "auto"             # auto | cuda | cpu
+separation_model_fast = "htdemucs"
+separation_model_quality = "htdemucs_ft"
+whisper_model_gpu = "large-v3-turbo"   # Thai needs a large model for usable results
+whisper_model_cpu = "small"             # faster on CPU, noticeably worse Thai accuracy
+
+[media]
+ffmpeg_path = ""            # empty = PATH / WinGet install
+ffprobe_path = ""
+
+[import]
+youtube_enabled = true      # needs optional yt-dlp (scripts\install.ps1 -WithYouTube)

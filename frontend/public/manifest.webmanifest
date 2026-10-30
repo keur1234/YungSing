@@ -1,0 +1,13 @@
+{
+  "name": "Young Sing",
+  "short_name": "Young Sing",
+  "description": "คาราโอเกะในบ้าน",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0d0d0f",
+  "theme_color": "#0d0d0f",
+  "icons": [
+    { "src": "/brand/app-icon-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "/brand/app-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

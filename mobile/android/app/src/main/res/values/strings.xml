@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Young Sing</string>
+    <string name="title_activity_main">Young Sing</string>
+    <string name="package_name">com.youngsing.karaoke</string>
+    <string name="custom_url_scheme">com.youngsing.karaoke</string>
+</resources>

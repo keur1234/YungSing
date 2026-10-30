@@ -1,0 +1,2 @@
+# Optional YouTube import adapter (only for content you have the right to use)
+yt-dlp>=2025.1.1

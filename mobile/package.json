@@ -1,0 +1,16 @@
+{
+  "name": "youngsing-mobile",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Young Sing Android app (user mode, offline library)",
+  "scripts": {
+    "sync": "cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.0",
+    "@capacitor/core": "^8.6.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.0"
+  }
+}
