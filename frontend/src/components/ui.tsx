@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { post, type Song, fmtTime } from '../lib/api'
 import { useI18n } from '../lib/i18n'
@@ -85,6 +85,7 @@ export function SongCard({ song, onQueue }: { song: Song; onQueue?: (s: Song) =>
 
 export function SongRow({ song, right }: { song: Song; right?: ReactNode }) {
   const nav = useNavigate()
+  const { t } = useI18n()
   return (
     <div className="list-row">
       <div className="thumb" onClick={() => nav(`/song/${song.id}`)} style={{ cursor: 'pointer' }}>
@@ -96,6 +97,7 @@ export function SongRow({ song, right }: { song: Song; right?: ReactNode }) {
         </div>
         <div className="small muted ellipsis">
           {song.artist || '—'} · {fmtTime(song.duration)} {song.language ? `· ${song.language.toUpperCase()}` : ''}
+          <span className="lyr-short"> · {t(`lyrics.short.${song.lyrics_status}`)}</span>
         </div>
       </div>
       <div className="actions">{right}</div>
@@ -192,7 +194,27 @@ export function Progress({ value }: { value: number | null | undefined }) {
   )
 }
 
+// open dialogs, newest last: the phone's Back button closes the top one first
+const layers: { current: () => void }[] = []
+/** Close the top-most open dialog. Returns false when none is open. */
+export function closeTopLayer(): boolean {
+  const top = layers[layers.length - 1]
+  if (!top) return false
+  top.current()
+  return true
+}
+
 export function Modal({ children, onClose, wide }: { children: ReactNode; onClose: () => void; wide?: boolean }) {
+  const close = useRef(onClose)
+  close.current = onClose
+  useEffect(() => {
+    const entry = close
+    layers.push(entry)
+    return () => {
+      const i = layers.lastIndexOf(entry)
+      if (i >= 0) layers.splice(i, 1)
+    }
+  }, [])
   return (
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal>

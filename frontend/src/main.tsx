@@ -13,6 +13,7 @@ import '@fontsource/noto-sans-thai/thai-600.css'
 import '@fontsource/noto-sans-thai/latin-400.css'
 import '@fontsource/noto-sans-thai/latin-500.css'
 import './index.css'
+import BackButton from './components/BackButton'
 import Layout from './components/Layout'
 import { ToastProvider } from './components/ui'
 import { I18nProvider } from './lib/i18n'
@@ -39,6 +40,7 @@ function render() {
       <I18nProvider>
         <ToastProvider>
           <BrowserRouter>
+            {OFFLINE && <BackButton />}
             <Routes>
               <Route path="/sing/:songId" element={<Player />} />
               <Route path="/sing" element={<Player />} />
