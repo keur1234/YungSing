@@ -37,20 +37,26 @@ export default function NoteRollBg({ notes, songTime, keyShift }: { notes: Melod
       const top = h * 0.08
       const span = h * 0.84
       const y = (m: number) => top + span - ((m - lo) / (hi - lo)) * span
-      const bh = Math.max(5, Math.min(14, (span / (hi - lo)) * 0.7))
+      const bh = Math.max(8, Math.min(22, (span / (hi - lo)) * 0.75))
+      // faint semitone lane lines so the notes read as a "roll"
+      g.fillStyle = 'rgba(255,255,255,0.05)'
+      for (let m = Math.ceil(lo); m <= hi; m++) g.fillRect(0, y(m), w, 1)
       for (const n of notes) {
         if (n.e < now - PAST || n.s > now + FUTURE) continue
         const xa = x0 + (n.s - now) * pxs
         const xb = x0 + (n.e - now) * pxs
         const cur = n.s <= now && n.e >= now
-        g.fillStyle = cur ? 'rgba(255,214,120,0.95)' : n.e < now ? 'rgba(255,255,255,0.25)' : 'rgba(253,181,41,0.7)'
+        g.fillStyle = cur ? 'rgba(255,220,130,1)' : n.e < now ? 'rgba(255,255,255,0.3)' : 'rgba(253,181,41,0.85)'
+        g.shadowColor = cur ? 'rgba(255,200,90,0.9)' : 'transparent'
+        g.shadowBlur = cur ? 12 : 0
         const yy = y(n.midi + keyShift) - bh / 2
         const ww = Math.max(3, xb - xa - 2)
         g.beginPath()
         g.roundRect(xa, yy, ww, bh, bh / 2)
         g.fill()
       }
-      g.fillStyle = 'rgba(255,255,255,0.35)'
+      g.shadowBlur = 0
+      g.fillStyle = 'rgba(255,255,255,0.45)'
       g.fillRect(x0, top - 6, 2, span + 12)
     }
     raf = requestAnimationFrame(draw)
