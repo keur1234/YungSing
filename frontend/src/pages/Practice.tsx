@@ -11,6 +11,7 @@ import { hzToMidi, micSupport, midiName, PitchInput, type PitchFrame } from '../
 import { Scorer, type MelodyNote, type Reference, type SkillReport, type Summary } from '../lib/practiceScore'
 import { VoiceTracker } from '../lib/voiceTrack'
 import { measureLatency, type LatencyResult } from '../lib/calibrate'
+import { ensureMicPermission, isNativeApp, openAppSettings } from '../lib/nativeMic'
 import { deleteTake, getTake, listTakes, saveTake, TakeRecorder, type Take, type TakeInfo } from '../lib/takes'
 import TakeStudio from '../components/TakeStudio'
 import { LyricLineView, lyricView } from './Player'
@@ -20,7 +21,7 @@ interface PitchData {
   contour: (number | null)[]
   notes: MelodyNote[]
   range: { low: number; high: number; low_name: string; high_name: string } | null
-  key: { label: string; correlation: number } | null
+  key: { label: string; correlation: number; tonic: string; mode: string } | null
   duration: number
 }
 interface TrailPt {
@@ -54,6 +55,7 @@ export default function Practice() {
 
   const [micState, setMicState] = useState<'off' | 'starting' | 'on' | 'error'>('off')
   const [micErr, setMicErr] = useState<string | null>(null)
+  const [micBlocked, setMicBlocked] = useState(false)
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const [deviceId, setDeviceId] = useLocalStorage('ys.micDevice', '')
   const [monitor, setMonitor] = useLocalStorage('ys.micMonitor', 0)
@@ -251,7 +253,20 @@ export default function Practice() {
       if (!micRef.current) micRef.current = newMic()
       if (eng.ctx.state === 'suspended') await eng.ctx.resume()
       tracker.current = new VoiceTracker() // new mic / room: learn its noise floor again
+      // Android app: ask Android itself — once it remembers a refusal the WebView fails silently
+      if ((await ensureMicPermission()) === 'blocked') {
+        setMicState('error')
+        setMicBlocked(true)
+        setMicErr('ไมโครโฟนถูกปิดไว้สำหรับแอปนี้ — กด “เปิดตั้งค่าแอป” → สิทธิ์ → ไมโครโฟน → อนุญาต แล้วกลับมากดเปิดไมค์อีกครั้ง')
+        return
+      }
+      setMicBlocked(false)
       await micRef.current.startMic(id || undefined)
+      // Android stops the mic when the app goes to the background; show it as off, not frozen
+      micRef.current.stream?.getAudioTracks()[0]?.addEventListener('ended', () => {
+        setMicState('off')
+        setMicErr('ไมค์ถูกปิดโดยระบบ (เช่น สลับไปแอปอื่น) — กดเปิดไมค์อีกครั้ง')
+      })
       micRef.current.setMonitor(monitor)
       setMicState('on')
       if (!headphones && guide > 0.05) {
@@ -263,12 +278,17 @@ export default function Practice() {
       setDevices(list)
     } catch (e: any) {
       setMicState('error')
+      setMicBlocked(isNativeApp() && e?.name === 'NotAllowedError')
       setMicErr(
         e?.name === 'NotAllowedError'
-          ? 'ไม่ได้รับอนุญาตให้ใช้ไมโครโฟน — กดไอคอนกุญแจ/ไมค์ในแถบที่อยู่ของเบราว์เซอร์แล้วอนุญาต'
+          ? isNativeApp()
+            ? 'แอปยังไม่ได้รับสิทธิ์ไมโครโฟน — กด “เปิดตั้งค่าแอป” แล้วอนุญาตไมโครโฟน'
+            : 'ไม่ได้รับอนุญาตให้ใช้ไมโครโฟน — กดไอคอนกุญแจ/ไมค์ในแถบที่อยู่ของเบราว์เซอร์แล้วอนุญาต'
           : e?.name === 'NotFoundError'
             ? 'ไม่พบไมโครโฟน — ตรวจว่าเสียบไมค์แล้ว และตั้งเป็นอุปกรณ์บันทึกเสียงใน Windows'
-            : `เปิดไมโครโฟนไม่สำเร็จ: ${e?.message || e}`,
+            : e?.name === 'NotReadableError'
+              ? 'ไมโครโฟนถูกแอปอื่นใช้อยู่ (เช่น โทรศัพท์/อัดเสียง) — ปิดแอปนั้นแล้วลองใหม่'
+              : `เปิดไมโครโฟนไม่สำเร็จ (${e?.name || 'error'}): ${e?.message || e}`,
       )
     }
   }
@@ -276,6 +296,22 @@ export default function Practice() {
     micRef.current?.stop()
     setMicState('off')
   }
+
+  // Android app sent to the background: release the mic and pause, so coming back starts clean
+  useEffect(() => {
+    if (!isNativeApp()) return
+    const onHide = () => {
+      if (!document.hidden) return
+      if (engRef.current?.playing) pause()
+      if (micRef.current?.stream) {
+        micRef.current.stop()
+        setMicState('off')
+      }
+    }
+    document.addEventListener('visibilitychange', onHide)
+    return () => document.removeEventListener('visibilitychange', onHide)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   /** Test hook: use a recorded take instead of the microphone (it plays in sync with the song). */
   async function startTestInput(url: string) {
@@ -846,6 +882,11 @@ export default function Practice() {
             {micErr ||
               sup.reason ||
               'แนะนำให้ใส่หูฟัง: ถ้าเสียงเพลงจากลำโพงเข้าไมค์ ระบบอาจจับเสียงเพลงแทนเสียงคุณ · เสียงตัวเองที่ได้ยินผ่านเบราว์เซอร์มีดีเลย์เสมอ'}
+            {micBlocked && (
+              <button className="btn sm" style={{ marginLeft: 8 }} onClick={() => openAppSettings()}>
+                เปิดตั้งค่าแอป
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -982,6 +1023,7 @@ export default function Practice() {
           <TakeStudio
             take={openTake}
             notes={pitch?.notes || []}
+            songKey={pitch?.key ?? null}
             music={
               openTake.key === key && Math.abs(openTake.tempo - tempo) < 1e-6 && engRef.current
                 ? { instrumental: engRef.current.stems.get('instrumental')?.buffer ?? null, vocals: engRef.current.stems.get('vocals')?.buffer ?? null }

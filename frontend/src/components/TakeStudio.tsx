@@ -2,77 +2,76 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { fmtTime } from '../lib/api'
 import { audioContext } from '../lib/audio'
 import { useLocalStorage } from '../lib/hooks'
-import { noteAt, type MelodyNote } from '../lib/practiceScore'
+import { encodeMp3 } from '../lib/mp3'
+import type { MelodyNote } from '../lib/practiceScore'
 import { saveFile } from '../lib/saveFile'
-import type { Take, TakeSegment } from '../lib/takes'
-import { encodeWav, psola, voiceChain, type FxSettings } from '../lib/voiceFx'
+import { processSegment } from '../lib/takeProcess'
+import type { Take } from '../lib/takes'
+import {
+  EQ_FLAT,
+  EQ_FREQS,
+  EQ_PRESETS,
+  encodeWav,
+  HARMONY_VOICES,
+  scaleNotes,
+  voiceChain,
+  type FxSettings,
+  type HarmonyMode,
+} from '../lib/voiceFx'
 import { IPause, IPlay } from './Icons'
 import { Progress, useToast } from './ui'
 
-const DEFAULT_FX: FxSettings = { voice: 1, music: 0.8, guide: 0, reverb: 0.3, room: 'room', echo: 0, echoMs: 280 }
+const DEFAULT_FX: FxSettings = {
+  voice: 1,
+  music: 0.8,
+  guide: 0,
+  reverb: 0.3,
+  room: 'room',
+  echo: 0,
+  echoMs: 280,
+  eq: EQ_FLAT,
+  harmony: 'off',
+  harmLevel: 0.55,
+}
+
+const HARMONY_LABEL: Record<HarmonyMode, string> = {
+  off: 'ปิด',
+  up3: 'คู่ 3 บน',
+  down3: 'คู่ 3 ล่าง',
+  up5: 'คู่ 5 บน',
+  up3down3: 'คู่ 3 บน + ล่าง',
+  oct: 'ต่ำ 1 อ็อกเทฟ',
+}
+
+export interface KeyInfo {
+  tonic: string
+  mode: string
+  correlation: number
+}
 
 interface Props {
   take: Take
-  notes: MelodyNote[] // melody of the song (for auto-tune targets)
+  notes: MelodyNote[] // melody of the song (for auto-tune / harmony targets)
+  songKey: KeyInfo | null
   music: { instrumental: AudioBuffer | null; vocals: AudioBuffer | null } | null // null: key/tempo differs
   onClose: () => void
 }
 
-/** Pitch-process one segment: auto-tune toward the melody (+ optional key shift for the voice). */
-function processSegment(seg: TakeSegment, take: Take, notes: MelodyNote[], tune: number, shift: number, gain: number): Float32Array {
-  const x = new Float32Array(seg.pcm.length)
-  for (let i = 0; i < x.length; i++) x[i] = (seg.pcm[i] / 32768) * gain
-  if (!tune && !shift) return x
-  const sr = take.sr
-  const { t: ft, m: fm } = take.frames
-  const songT = (i: number) => (seg.pos + i / sr) * take.tempo
-  const midiAt = (i: number) => {
-    const t = songT(i)
-    let lo = 0
-    let hi = ft.length - 1
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      if (ft[mid] < t) lo = mid + 1
-      else hi = mid
-    }
-    const j = lo > 0 && Math.abs(ft[lo - 1] - t) < Math.abs(ft[lo] - t) ? lo - 1 : lo
-    return ft.length && Math.abs(ft[j] - t) < 0.02 ? fm[j] : NaN
-  }
-  let corrS = 0
-  let lastI = 0
-  // retune speed: gentle at low strength, snappy ("robot") at 100 %
-  const tau = 0.006 + 0.09 * (1 - tune)
-  return psola(
-    x,
-    sr,
-    (i) => {
-      const m = midiAt(i)
-      return isNaN(m) ? 0 : 440 * 2 ** ((m - 69) / 12)
-    },
-    (i) => {
-      const m = midiAt(i)
-      let corr = 0
-      if (!isNaN(m) && tune > 0) {
-        const n = noteAt(notes, songT(i))
-        let target = n ? n.midi + take.key : Math.round(m)
-        target += 12 * Math.round((m - target) / 12) // keep the singer's octave
-        corr = (target - m) * tune
-      }
-      const dt = (i - lastI) / sr
-      lastI = i
-      corrS += (corr - corrS) * Math.min(1, dt / tau)
-      return 2 ** ((shift + corrS) / 12)
-    },
-  )
+interface Voice {
+  pos: number
+  buf: AudioBuffer
+  harm: { buf: AudioBuffer; pan: number }[]
 }
 
-export default function TakeStudio({ take, notes, music, onClose }: Props) {
+export default function TakeStudio({ take, notes, songKey, music, onClose }: Props) {
   const toast = useToast()
   const ctx = audioContext()
-  const [fx, setFx] = useLocalStorage<FxSettings>('ys.takeFx', DEFAULT_FX)
+  const [fxStored, setFx] = useLocalStorage<FxSettings>('ys.takeFx', DEFAULT_FX)
+  const fx = { ...DEFAULT_FX, ...fxStored } // settings saved by an older version lack new fields
   const [tune, setTune] = useLocalStorage('ys.takeTune', 0)
   const [shift, setShift] = useState(0)
-  const [voice, setVoice] = useState<{ pos: number; buf: AudioBuffer }[] | null>(null)
+  const [format, setFormat] = useLocalStorage<'mp3' | 'wav'>('ys.takeFormat', 'mp3')
+  const [voice, setVoice] = useState<Voice[] | null>(null)
   const [busy, setBusy] = useState<string | null>('กำลังเตรียมเสียง…')
   const [playing, setPlaying] = useState(false)
   const first = take.segments[0]
@@ -82,7 +81,16 @@ export default function TakeStudio({ take, notes, music, onClose }: Props) {
     [first, lastSeg, take.sr],
   )
   const [pos, setPos] = useState(range[0])
-  const play = useRef<{ srcs: AudioScheduledSourceNode[]; nodes: AudioNode[]; at: number; from: number; set: (f: FxSettings) => void; gains: GainNode[] } | null>(null)
+  const play = useRef<{
+    srcs: AudioScheduledSourceNode[]
+    nodes: AudioNode[]
+    at: number
+    from: number
+    set: (f: FxSettings) => void
+    gains: GainNode[]
+    harmGain: GainNode
+  } | null>(null)
+  const scale = useMemo(() => scaleNotes(songKey, take.key), [songKey, take.key])
 
   // level the take so a quiet mic is still audible next to the music
   const gain = useMemo(() => {
@@ -93,18 +101,26 @@ export default function TakeStudio({ take, notes, music, onClose }: Props) {
     return Math.max(0.5, Math.min(30, 0.5 / p))
   }, [take])
 
-  // pitch processing (re-run when auto-tune / key changes)
+  // pitch processing (re-run when auto-tune / key / harmony changes)
+  const harmony = fx.harmony
   useEffect(() => {
     let stop = false
-    setBusy(tune || shift ? 'กำลังปรับระดับเสียง…' : 'กำลังเตรียมเสียง…')
+    setBusy(tune || shift || harmony !== 'off' ? 'กำลังปรับระดับเสียง/สร้างเสียงประสาน…' : 'กำลังเตรียมเสียง…')
     const h = window.setTimeout(() => {
       if (stop) return
-      const out = take.segments.map((s) => {
-        const x = processSegment(s, take, notes, tune, shift, gain)
+      const mk = (x: Float32Array) => {
         const b = ctx.createBuffer(1, x.length, take.sr)
         b.copyToChannel(x as Float32Array<ArrayBuffer>, 0)
-        return { pos: s.pos, buf: b }
-      })
+        return b
+      }
+      const out = take.segments.map((s) => ({
+        pos: s.pos,
+        buf: mk(processSegment(s, take, notes, tune, shift, gain)),
+        harm: HARMONY_VOICES[harmony].map((v) => ({
+          buf: mk(processSegment(s, take, notes, tune, shift, gain, { steps: v.steps, semis: v.semis, scale })),
+          pan: v.pan,
+        })),
+      }))
       if (stop) return
       setVoice(out)
       setBusy(null)
@@ -113,9 +129,9 @@ export default function TakeStudio({ take, notes, music, onClose }: Props) {
       stop = true
       window.clearTimeout(h)
     }
-  }, [take, notes, tune, shift, gain, ctx])
+  }, [take, notes, tune, shift, gain, ctx, harmony, scale])
 
-  /** Build music + voice + effects into `dest`, starting at buffer position `from`, at context time `when`. */
+  /** Build music + voice (+ harmony) + effects into `dest`, from buffer position `from`, at context time `when`. */
   const build = (c: BaseAudioContext, dest: AudioNode, from: number, when: number, f: FxSettings) => {
     const srcs: AudioScheduledSourceNode[] = []
     const gains: GainNode[] = []
@@ -134,16 +150,27 @@ export default function TakeStudio({ take, notes, music, onClose }: Props) {
     add(music?.instrumental ?? null, f.music)
     add(music?.vocals ?? null, f.guide)
     const chain = voiceChain(c, dest, f)
-    for (const v of voice || []) {
-      const end = v.pos + v.buf.duration
-      if (end <= from) continue
+    const harmGain = c.createGain()
+    harmGain.gain.value = f.harmLevel
+    harmGain.connect(chain.input)
+    const startAt = (b: AudioBuffer, pos: number, node: AudioNode, lag = 0) => {
+      if (pos + b.duration <= from) return
       const s = c.createBufferSource()
-      s.buffer = v.buf
-      s.connect(chain.input)
-      s.start(when + Math.max(0, v.pos - from), Math.max(0, from - v.pos))
+      s.buffer = b
+      s.connect(node)
+      s.start(when + Math.max(0, pos - from) + lag, Math.max(0, from - pos))
       srcs.push(s)
     }
-    return { srcs, set: chain.set, gains }
+    for (const v of voice || []) {
+      startAt(v.buf, v.pos, chain.input)
+      v.harm.forEach((h, k) => {
+        const p = c.createStereoPanner()
+        p.pan.value = h.pan
+        p.connect(harmGain)
+        startAt(h.buf, v.pos, p, 0.012 * (k + 1)) // a few ms late, like a second singer
+      })
+    }
+    return { srcs, set: chain.set, gains, harmGain }
   }
 
   const stopPlay = () => {
@@ -169,18 +196,21 @@ export default function TakeStudio({ take, notes, music, onClose }: Props) {
     bus.connect(ctx.destination)
     const at = ctx.currentTime + 0.08
     const g = build(ctx, bus, from, at, fx)
-    play.current = { srcs: g.srcs, nodes: [bus], at, from, set: g.set, gains: g.gains }
+    play.current = { srcs: g.srcs, nodes: [bus], at, from, set: g.set, gains: g.gains, harmGain: g.harmGain }
     setPlaying(true)
   }
 
   // live mix changes
+  const fxKey = JSON.stringify(fx)
   useEffect(() => {
     const p = play.current
     if (!p) return
     p.set(fx)
     if (p.gains[0]) p.gains[0].gain.value = fx.music
     if (p.gains[1]) p.gains[1].gain.value = fx.guide
-  }, [fx])
+    p.harmGain.gain.value = fx.harmLevel
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fxKey])
 
   // restart from the same place when the processed voice changes
   useEffect(() => {
@@ -205,10 +235,10 @@ export default function TakeStudio({ take, notes, music, onClose }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range])
 
-  const [saving, setSaving] = useState(false)
-  const exportWav = async () => {
+  const [saving, setSaving] = useState<string | null>(null)
+  const exportFile = async () => {
     if (!voice) return
-    setSaving(true)
+    setSaving('กำลังผสมเสียง…')
     try {
       const sr = 44100
       const len = Math.ceil((range[1] - range[0]) * sr)
@@ -219,13 +249,17 @@ export default function TakeStudio({ take, notes, music, onClose }: Props) {
       let peak = 0
       for (let c = 0; c < buf.numberOfChannels; c++) for (const v of buf.getChannelData(c)) peak = Math.max(peak, Math.abs(v))
       if (peak > 0.98) for (let c = 0; c < buf.numberOfChannels; c++) buf.getChannelData(c).forEach((v, i, a) => (a[i] = (v * 0.98) / peak))
-      const name = `YoungSing-${take.title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 40).trim()}-${take.createdAt.slice(0, 10)}.wav`
-      const where = await saveFile(encodeWav(buf), name)
-      toast(where, 'ok')
+      const blob =
+        format === 'mp3'
+          ? await encodeMp3(buf, 192, (p) => setSaving(`กำลังทำ MP3… ${Math.round(p * 100)}%`))
+          : encodeWav(buf)
+      setSaving('กำลังบันทึก…')
+      const name = `YoungSing-${take.title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 40).trim()}-${take.createdAt.slice(0, 10)}.${format}`
+      toast(await saveFile(blob, name), 'ok')
     } catch (e: any) {
       toast(`บันทึกไฟล์ไม่สำเร็จ: ${e.message || e}`, 'error')
     } finally {
-      setSaving(false)
+      setSaving(null)
     }
   }
 
@@ -314,13 +348,73 @@ export default function TakeStudio({ take, notes, music, onClose }: Props) {
             </button>
           </div>
         </div>
+        <div className="fx-wide">
+          <div className="row small" style={{ marginBottom: 6 }}>
+            <span>เสียงประสาน (Harmony)</span>
+            <span className="spacer" />
+            <span className="tiny muted">{scale ? `ตามสเกลเพลง ${songKey?.tonic} ${songKey?.mode === 'minor' ? 'minor' : 'major'}` : 'ระยะคงที่ (ไม่รู้คีย์เพลงชัด)'}</span>
+          </div>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            {(Object.keys(HARMONY_LABEL) as HarmonyMode[]).map((m) => (
+              <button key={m} className={`chip ${fx.harmony === m ? 'on' : ''}`} onClick={() => upd({ harmony: m })}>
+                {HARMONY_LABEL[m]}
+              </button>
+            ))}
+          </div>
+          {fx.harmony !== 'off' && (
+            <Slider label="ความดังเสียงประสาน" value={fx.harmLevel} show={pct(fx.harmLevel)} onChange={(v) => upd({ harmLevel: v })} />
+          )}
+        </div>
+        <div className="fx-wide">
+          <div className="row small" style={{ marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
+            <span>EQ 16 แบนด์ (เสียงร้อง)</span>
+            <span className="spacer" />
+            {EQ_PRESETS.map((p) => (
+              <button key={p.name} className={`chip ${JSON.stringify(fx.eq) === JSON.stringify(p.gains) ? 'on' : ''}`} onClick={() => upd({ eq: p.gains })}>
+                {p.name}
+              </button>
+            ))}
+          </div>
+          <div className="eq16">
+            {EQ_FREQS.map((f, i) => (
+              <label key={f} className="eq-band" title={`${f} Hz`}>
+                <span className="tiny mono">{fx.eq[i] > 0 ? `+${fx.eq[i]}` : fx.eq[i]}</span>
+                <input
+                  type="range"
+                  min={-12}
+                  max={12}
+                  step={1}
+                  value={fx.eq[i]}
+                  onChange={(e) => upd({ eq: fx.eq.map((g, k) => (k === i ? +e.target.value : g)) })}
+                  onDoubleClick={() => upd({ eq: fx.eq.map((g, k) => (k === i ? 0 : g)) })}
+                  aria-label={`EQ ${f} Hz`}
+                />
+                <span className="tiny muted">{f >= 1000 ? `${f / 1000}k` : f}</span>
+              </label>
+            ))}
+          </div>
+        </div>
       </div>
-      <div className="row" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
+      {saving && (
+        <div style={{ marginTop: 10 }}>
+          <div className="tiny muted">{saving}</div>
+          <Progress value={null} />
+        </div>
+      )}
+      <div className="row" style={{ justifyContent: 'flex-end', marginTop: 14, flexWrap: 'wrap', gap: 8 }}>
         <button className="btn ghost" onClick={() => setFx(DEFAULT_FX)}>
           รีเซ็ตเอฟเฟกต์
         </button>
-        <button className="btn" disabled={!voice || saving} onClick={exportWav}>
-          {saving ? 'กำลังบันทึก…' : 'บันทึกเป็นไฟล์ (WAV)'}
+        <div className="row" style={{ gap: 4 }}>
+          <button className={`chip ${format === 'mp3' ? 'on' : ''}`} onClick={() => setFormat('mp3')} title="ไฟล์เล็ก ส่ง LINE ได้สะดวก (192 kbps)">
+            MP3
+          </button>
+          <button className={`chip ${format === 'wav' ? 'on' : ''}`} onClick={() => setFormat('wav')} title="คุณภาพเต็ม ไฟล์ใหญ่ (~10 MB/นาที)">
+            WAV
+          </button>
+        </div>
+        <button className="btn" disabled={!voice || !!saving} onClick={exportFile}>
+          {saving ? 'กำลังบันทึก…' : `บันทึกเป็นไฟล์ ${format.toUpperCase()}`}
         </button>
         <button className="btn primary" onClick={onClose}>
           ปิด

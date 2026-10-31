@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { IBack, IFull, IMic, INext, IPause, IPlay, IRestart, IVolume } from '../components/Icons'
+import NoteRollBg from '../components/NoteRollBg'
 import { Cover, Progress } from '../components/ui'
 import { ApiError, fmtTime, get, patch, post, type LyricLine, type Lyrics, type Song } from '../lib/api'
 import { audioContext, fetchAudio, StemEngine } from '../lib/audio'
@@ -8,6 +9,7 @@ import { isTyping, useLocalStorage } from '../lib/hooks'
 import { OFFLINE } from '../lib/offline'
 import { useI18n } from '../lib/i18n'
 import { useRoom } from '../lib/party'
+import type { MelodyNote } from '../lib/practiceScore'
 
 type HL = 'auto' | 'word' | 'line'
 
@@ -116,6 +118,8 @@ export default function Player() {
   const [volume, setVolume] = useLocalStorage('ys.volume', 0.9)
   const [guideOn, setGuideOn] = useLocalStorage('ys.guideOn', false)
   const [guideLevel, setGuideLevel] = useLocalStorage('ys.guideLevel', 0.35)
+  const [noteBg, setNoteBg] = useLocalStorage('ys.noteBg', true)
+  const [melody, setMelody] = useState<MelodyNote[]>([])
   const [hlPref, setHlPref] = useLocalStorage<HL>('ys.highlight', 'auto')
   const [offsetMs, setOffsetMsRaw] = useState(0)
   const [key, setKey] = useState(0)
@@ -198,6 +202,19 @@ export default function Player() {
       eng.destroy()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [songId])
+
+  // melody for the faint background notes (only when Practice mode already extracted it)
+  useEffect(() => {
+    setMelody([])
+    if (!songId) return
+    let stop = false
+    get(`/api/songs/${songId}/pitch`)
+      .then((r) => !stop && r.ready && setMelody(r.data.notes || []))
+      .catch(() => {})
+    return () => {
+      stop = true
+    }
   }, [songId])
 
   // gains
@@ -494,6 +511,9 @@ export default function Player() {
       </div>
 
       <div className="player-stage">
+        {noteBg && !loading && !error && melody.length > 0 && (
+          <NoteRollBg notes={melody} keyShift={key} songTime={() => (engineRef.current?.position || 0) * tempoRef.current} />
+        )}
         {loading && (
           <div className="col" style={{ alignItems: 'center', width: 'min(420px, 80vw)', gap: 18 }}>
             <img src="/brand/logo-light.png" alt="Young Sing" style={{ height: 64, opacity: 0.95 }} />
@@ -611,6 +631,11 @@ export default function Player() {
             </button>
             <input type="range" min={0} max={1} step={0.01} value={guideLevel} disabled={!guideOn} onChange={(e) => setGuideLevel(+e.target.value)} style={{ width: 80 }} />
           </div>
+          {melody.length > 0 && (
+            <button className={`btn sm ${noteBg ? 'on' : 'ghost'}`} title="แถบโน้ตทำนองจาง ๆ หลังเนื้อร้อง" onClick={() => setNoteBg(!noteBg)}>
+              ♪ โน้ต
+            </button>
+          )}
           {!OFFLINE && <div className="ctl-group" title="คีย์ (- / =)">
             <span className="lbl">{tr('player.key')}</span>
             <button className="btn icon sm ghost" onClick={() => setWantKey(Math.max(-6, wantKey - 1))} disabled={wantKey <= -6}>

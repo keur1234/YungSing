@@ -317,6 +317,91 @@ export async function fxBench() {
   }
 }
 
+/** Harmony: a voice singing the melody → "3rd above" / "3rd above+below" in A major → are the new notes on the scale? */
+export async function harmonyBench() {
+  const { processSegment } = await import('../lib/takeProcess')
+  const { scaleNotes, harmonyInterval } = await import('../lib/voiceFx')
+  const mel = makeMelody()
+  mel.notes = mel.notes.slice(0, 24)
+  mel.duration = mel.notes[mel.notes.length - 1].e + 0.5
+  const x = synth(mel, { vibrato: true }, 9)
+  const frames = await detect(x)
+  const tr = new VoiceTracker()
+  const vf = frames.flatMap((f) => tr.push(f))
+  const pcm = new Int16Array(x.length)
+  x.forEach((v, i) => (pcm[i] = Math.max(-1, Math.min(1, v)) * 32767))
+  const take = {
+    id: 't', songId: 's', title: 't', createdAt: '', score: null, key: 0, tempo: 1, sr: SR, seconds: 0,
+    segments: [{ pos: 0, pcm }],
+    frames: { t: Float32Array.from(vf.map((v) => v.t)), m: Float32Array.from(vf.map((v) => v.midi ?? NaN)) },
+  }
+  const scale = scaleNotes({ tonic: 'A', mode: 'major', correlation: 0.9 }, 0)!
+  const out: Record<string, unknown> = {}
+  for (const [name, steps] of [['third_above', 2], ['third_below', -2], ['fifth_above', 4]] as const) {
+    const y = processSegment(take.segments[0], take, mel.notes, 0, 0, 1, { steps, semis: 0, scale })
+    const fr = await detect(y)
+    let ok = 0
+    let n = 0
+    const errs: number[] = []
+    for (const nt of mel.notes) {
+      const want = nt.midi + harmonyInterval(nt.midi, steps, 0, scale)
+      const vals = fr
+        .filter((f) => f.t > nt.s + 0.08 && f.t < nt.e - 0.06 && f.f0 > 0 && f.clarity > 0.8)
+        .map((f) => hzToMidi(f.f0))
+      if (vals.length < 5) continue
+      vals.sort((a, b) => a - b)
+      const med = vals[vals.length >> 1]
+      n++
+      errs.push(Math.round((med - want) * 100))
+      if (Math.abs(med - want) < 0.35) ok++
+    }
+    out[name] = { notesOnTarget: `${ok}/${n}`, medianErrCents: errs.sort((a, b) => a - b)[errs.length >> 1] }
+  }
+  return out
+}
+
+/** EQ: gain of single tones through the voice chain for a preset, relative to flat. */
+export async function eqBench() {
+  const { voiceChain, EQ_PRESETS, EQ_FLAT } = await import('../lib/voiceFx')
+  const level = async (freq: number, eq: number[]) => {
+    const off = new OfflineAudioContext(1, SR, SR)
+    const o = off.createOscillator()
+    o.frequency.value = freq
+    const g = off.createGain()
+    g.gain.value = 0.05 // quiet, so the compressor stays out of the way
+    const ch = voiceChain(off, off.destination, { voice: 1, music: 0, guide: 0, reverb: 0, room: 'room', echo: 0, echoMs: 300, eq, harmony: 'off', harmLevel: 0 })
+    o.connect(g).connect(ch.input)
+    o.start()
+    const b = await off.startRendering()
+    const d = b.getChannelData(0)
+    let p = 0
+    for (let i = SR / 2; i < SR; i++) p += d[i] * d[i]
+    return 10 * Math.log10(p / (SR / 2))
+  }
+  const res: Record<string, string> = {}
+  const radio = EQ_PRESETS.find((p) => p.name === 'วิทยุ')!.gains
+  for (const f of [80, 1250, 8000]) res[`radio_${f}Hz`] = `${(await level(f, radio)) - (await level(f, EQ_FLAT)) > 0 ? '+' : ''}${((await level(f, radio)) - (await level(f, EQ_FLAT))).toFixed(1)} dB`
+  const boost = EQ_FLAT.map((_, i) => (i === 9 ? 12 : 0))
+  res.band1250_plus12 = `${((await level(1250, boost)) - (await level(1250, EQ_FLAT))).toFixed(1)} dB`
+  return res
+}
+
+/** MP3: encode 3 s of A4 and decode it back. */
+export async function mp3Bench() {
+  const { encodeMp3 } = await import('../lib/mp3')
+  const off = new OfflineAudioContext(2, SR * 3, SR)
+  const b = off.createBuffer(2, SR * 3, SR)
+  for (let c = 0; c < 2; c++) b.getChannelData(c).forEach((_, i, a) => (a[i] = 0.4 * Math.sin((2 * Math.PI * 440 * i) / SR)))
+  const t0 = performance.now()
+  const blob = await encodeMp3(b, 192)
+  const ms = Math.round(performance.now() - t0)
+  const dec = await new AudioContext().decodeAudioData(await blob.arrayBuffer())
+  const d = dec.getChannelData(0)
+  let zc = 0
+  for (let i = SR; i < SR * 2; i++) if (d[i - 1] < 0 && d[i] >= 0) zc++
+  return { bytes: blob.size, encodeMs: ms, decodedSeconds: +dec.duration.toFixed(2), freqHz: zc, type: blob.type }
+}
+
 export async function runBench() {
   const mel = makeMelody()
   const singers: Record<string, Singer> = {
