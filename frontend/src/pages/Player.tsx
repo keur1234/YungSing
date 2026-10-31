@@ -204,14 +204,22 @@ export default function Player() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [songId])
 
-  // melody for the faint background notes (only when Practice mode already extracted it)
+  // melody for the faint background notes; on the computer a song without one gets it extracted
+  // in the background (a few seconds on GPU) and the notes appear once it is ready
   useEffect(() => {
     setMelody([])
     if (!songId) return
     let stop = false
-    get(`/api/songs/${songId}/pitch`)
-      .then((r) => !stop && r.ready && setMelody(r.data.notes || []))
-      .catch(() => {})
+    let tries = 0
+    const load = () =>
+      get(`/api/songs/${songId}/pitch`)
+        .then((r) => {
+          if (stop) return
+          if (r.ready) setMelody(r.data.notes || [])
+          else if (r.job && r.job.status !== 'failed' && ++tries < 60) window.setTimeout(load, 3000)
+        })
+        .catch(() => {})
+    load()
     return () => {
       stop = true
     }
