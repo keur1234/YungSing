@@ -262,7 +262,43 @@ def _esc(s: str) -> str:
     return s.replace("\\", "＼").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
-def build_ass(song: dict, lyr: dict, opts: dict, w: int, h: int, total: float) -> str:
+def note_roll_events(notes: list[dict], w: int, h: int, band: tuple[float, float], scale: float) -> list[str]:
+    """Scrolling melody (as in the app) drawn with ASS vector shapes: each note slides from the
+    right edge to the playhead at 22 % width, lights up while it is sung, then fades past it."""
+    if not notes:
+        return []
+    future, past = 6.0, 2.0
+    x0 = w * 0.22
+    pxs = (w - x0) / future
+    top, bot = h * band[0], h * band[1]
+    lo = min(n["midi"] for n in notes) - 2
+    hi = max(n["midi"] for n in notes) + 2
+    bh = max(int(14 * scale), min(int(26 * scale), int((bot - top) / max(1, hi - lo) * 1.1)))
+    amber, lit, done = _ass_color("#FDB529"), _ass_color("#FFE7A0"), _ass_color("#B8B8B8")
+    ev = [f"Dialogue: 0,{_ass_time(0)},{_ass_time(notes[-1]['e'] + past)},Band,,0,0,0,,"
+          f"{{\\an7\\pos(0,0)\\1c{_ass_color('#FFFFFF')}\\1a&HA0&\\p1}}"
+          f"m {int(x0)} {int(top - 8)} l {int(x0) + max(2, int(3 * scale))} {int(top - 8)} "
+          f"{int(x0) + max(2, int(3 * scale))} {int(bot + 8)} {int(x0)} {int(bot + 8)}{{\\p0}}"]
+    for n in notes:
+        s_, e_ = float(n["s"]), float(n["e"])
+        start, end = max(0.0, s_ - future), e_ + past
+        xs = x0 + (s_ - start) * pxs  # left edge at the event's first frame
+        xe = x0 + (s_ - end) * pxs
+        y = int(bot - (n["midi"] - lo) / (hi - lo) * (bot - top) - bh / 2)
+        wd = max(4, int((e_ - s_) * pxs) - 2)
+        r = min(bh // 2, wd // 2)
+        shape = (f"m {r} 0 l {wd - r} 0 b {wd} 0 {wd} {bh} {wd - r} {bh} l {r} {bh} b 0 {bh} 0 0 {r} 0")
+        t_on = int((s_ - start) * 1000)
+        t_off = int((e_ - start) * 1000)
+        dur = int((end - start) * 1000)
+        ev.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Band,,0,0,0,,"
+                  f"{{\\an7\\move({xs:.0f},{y},{xe:.0f},{y},0,{dur})\\1c{amber}\\1a&H50&\\bord0\\shad0\\blur1"
+                  f"\\t({t_on},{t_on + 60},\\1c{lit}\\1a&H00&)\\t({t_off},{t_off + 200},\\1c{done}\\1a&HA8&)\\p1}}"
+                  f"{shape}{{\\p0}}")
+    return ev
+
+
+def build_ass(song: dict, lyr: dict, opts: dict, w: int, h: int, total: float, notes: list[dict] | None = None) -> str:
     scale = h / 1080
     size = int(float(opts.get("font_size", 72)) * scale)
     pos = opts.get("position", "bottom")
@@ -303,6 +339,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         bot = y2 + int(size * 0.85)
         ev.append(f"Dialogue: 0,{_ass_time(max(0.0, lines[0]['start'] - 2.5))},{_ass_time(lines[-1]['end'] + 1)},Band,,0,0,0,,"
                   f"{{\\an7\\pos(0,0)\\1a&H78&\\blur{max(8, int(24 * scale))}\\p1}}m 0 {top} l {w} {top} {w} {bot} 0 {bot}{{\\p0}}")
+    if notes and opts.get("notes", True):
+        # notes get their own strip, away from the lyric lines
+        ev += note_roll_events(notes, w, h, (0.6, 0.86) if pos == "top" else (0.06, 0.33), scale)
     first = lines[0]["start"] if lines else total
     if first > 3:
         ev.append(f"Dialogue: 1,{_ass_time(0.3)},{_ass_time(min(6, first - 1.5))},Title,,0,0,0,,"
@@ -362,7 +401,9 @@ def export_video(song: dict, opts: dict, ctx: JobContext) -> dict:
     wd = ed / f".video-{stamp}"
     wd.mkdir(parents=True, exist_ok=True)
     try:
-        (wd / "subs.ass").write_text(build_ass(song, lyr, opts, w, h, total), "utf-8")
+        pf = src / "pitch.json"
+        melody = json.loads(pf.read_text("utf-8")).get("notes") if pf.exists() else None
+        (wd / "subs.ass").write_text(build_ass(song, lyr, opts, w, h, total, melody), "utf-8")
         fd = wd / "fonts"
         fd.mkdir(exist_ok=True)
         for f in FONTS_DIR.glob("*.ttf"):

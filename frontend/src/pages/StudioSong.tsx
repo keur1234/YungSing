@@ -408,7 +408,7 @@ function ExportPanel({ song, reload, live }: { song: any; reload: () => void; li
   const toast = useToast()
   const [publishLyrics, setPublishLyrics] = useState(true)
   const [aud, setAud] = useState({ format: 'wav', guide: false, guide_db: -12 })
-  const [vid, setVid] = useState({ resolution: '1080p', background: song.keep_video && song.has_video ? 'video' : 'stage', position: song.keep_video && song.has_video ? 'bottom' : 'center', font_size: 100, highlight_mode: 'auto', guide: false, guide_db: -14, color1: '#3A2508', color2: '#0D0D10' })
+  const [vid, setVid] = useState({ resolution: '1080p', background: song.keep_video && song.has_video ? 'video' : 'stage', position: song.keep_video && song.has_video ? 'bottom' : 'center', font_size: 100, highlight_mode: 'auto', notes: true, guide: false, guide_db: -14, color1: '#3A2508', color2: '#0D0D10' })
   const playable = song.assets.playback
   const exportJobs = live.filter((j) => j.type.startsWith('export'))
   const ex = async (body: any) => {
@@ -540,6 +540,11 @@ function ExportPanel({ song, reload, live }: { song: any; reload: () => void; li
               <option value="word">รายคำ (ถ้ามีข้อมูล)</option>
               <option value="line">รายบรรทัด</option>
             </select>
+          </label>
+          <label className="field" title="แถบโน้ตทำนองวิ่ง แบบเดียวกับหน้าร้องในแอป (ต้องถอดทำนองแล้ว — เปิดหน้าฝึกร้องหรือหน้าร้องของเพลงนี้ครั้งหนึ่ง)">
+            <span>
+              <input type="checkbox" checked={vid.notes} onChange={(e) => setVid({ ...vid, notes: e.target.checked })} /> โน้ตวิ่ง (ทำนอง)
+            </span>
           </label>
           {vid.background === 'gradient' && (
             <div className="field">

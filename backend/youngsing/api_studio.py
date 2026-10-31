@@ -463,6 +463,7 @@ class ExportIn(BaseModel):
     position: str = "center"
     font_size: int = Field(100, ge=36, le=140)
     highlight_mode: str = "auto"
+    notes: bool = True  # scrolling melody strip (when the song's melody has been extracted)
     color1: str = "#3A2508"
     color2: str = "#0D0D10"
 
