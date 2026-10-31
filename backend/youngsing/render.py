@@ -6,6 +6,7 @@ import json
 import math
 import re
 import shutil
+import time
 from pathlib import Path
 
 import soundfile as sf
@@ -227,7 +228,7 @@ def export_audio(song: dict, fmt: str, guide_db: float | None, ctx: JobContext) 
         raise MediaError("ยังไม่มีไฟล์สำหรับเล่น ต้อง render ก่อน")
     fmt = "mp3" if fmt == "mp3" else "wav"
     ed = storage.song_dir("exports", song["id"])
-    stamp = db.now()[:19].replace(":", "").replace("-", "")
+    stamp = time.strftime("%Y%m%d-%H%M%S")  # local time: matches the clock the user sees
     name = f"{_slug(song['title'])}-instrumental{'-guide' if guide_db is not None else ''}-{stamp}.{fmt}"
     dst = ed / name
     args = ["-i", str(src / "instrumental.flac")]
@@ -397,7 +398,7 @@ def export_video(song: dict, opts: dict, ctx: JobContext) -> dict:
     lr = db.one("SELECT data FROM lyrics WHERE song_id=?", song["id"])
     lyr = lyrics.for_playback(json.loads(lr["data"]), song["trim_start"], song["trim_end"]) if lr else lyrics.empty()
     ed = storage.song_dir("exports", song["id"])
-    stamp = db.now()[:19].replace(":", "").replace("-", "")
+    stamp = time.strftime("%Y%m%d-%H%M%S")  # local time: matches the clock the user sees
     wd = ed / f".video-{stamp}"
     wd.mkdir(parents=True, exist_ok=True)
     try:
@@ -442,7 +443,8 @@ def export_video(song: dict, opts: dict, ctx: JobContext) -> dict:
         # draw the lyrics in RGB (sharp edges), then convert to standard TV-range BT.709 for players
         fc = (f"{vf},format=rgb24,ass=subs.ass:fontsdir=fonts,"
               f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]{af}")
-        name = f"{_slug(song['title'])}-karaoke-{res}-{stamp}.mp4"
+        with_notes = bool(melody) and opts.get("notes", True)
+        name = f"{_slug(song['title'])}-karaoke-{res}{'-notes' if with_notes else ''}-{stamp}.mp4"
         args += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}", "-c:v", "libx264",
                  "-preset", "medium", "-crf", "17", "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
                  "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
