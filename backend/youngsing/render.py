@@ -271,7 +271,8 @@ def build_ass(song: dict, lyr: dict, opts: dict, w: int, h: int, total: float) -
     cx = w // 2
     hl = _ass_color(opts.get("highlight", BRAND_AMBER))
     white = _ass_color("#FFFFFF")
-    font = opts.get("font", "Kanit")
+    # Kanit Medium + synthetic bold: thick, crisp Thai strokes that survive video compression
+    font = opts.get("font", "Kanit Medium")
     mode = opts.get("highlight_mode", "auto")
     has_words = lyr.get("word_timing") not in (None, "none") and any(ln.get("words") for ln in lyr["lines"])
     reliable = lyr.get("word_timing") in ("manual", "aligned") or lyr.get("word_timing_reliable")
@@ -285,16 +286,23 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cur,{font},{size},{hl},{white},&H00101010,&H80000000,0,0,0,0,100,100,0,0,1,{max(2, int(4 * scale))},{max(1, int(2 * scale))},5,40,40,40,1
-Style: Next,{font},{int(size * 0.82)},&H50FFFFFF,&H50FFFFFF,&H00101010,&H80000000,0,0,0,0,100,100,0,0,1,{max(2, int(3 * scale))},0,5,40,40,40,1
-Style: Title,{font},{int(size * 1.2)},{white},{white},&H00101010,&H80000000,1,0,0,0,100,100,0,0,1,{max(2, int(4 * scale))},0,5,40,40,40,1
-Style: Info,{font},{int(size * 0.6)},{hl},{hl},&H00101010,&H80000000,0,0,0,0,100,100,0,0,1,{max(2, int(3 * scale))},0,5,40,40,40,1
+Style: Cur,{font},{size},{hl},{white},&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,{max(3, round(6 * scale))},{max(2, round(3 * scale))},5,40,40,40,1
+Style: Next,{font},{int(size * 0.8)},&H00E8E8E8,&H00E8E8E8,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,{max(3, round(5 * scale))},{max(1, round(2 * scale))},5,40,40,40,1
+Style: Title,{font},{int(size * 1.2)},{white},{white},&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,{max(3, round(6 * scale))},{max(2, round(3 * scale))},5,40,40,40,1
+Style: Info,{font},{int(size * 0.62)},{hl},{hl},&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,{max(3, round(4 * scale))},{max(1, round(2 * scale))},5,40,40,40,1
+Style: Band,{font},10,&H00000000,&H00000000,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     ev = []
     lines = lyr["lines"]
+    if lines and opts.get("band", True):
+        # soft dark band behind the two lyric lines: readable on bright video / stage lights
+        top = y1 - int(size * 1.0)
+        bot = y2 + int(size * 0.85)
+        ev.append(f"Dialogue: 0,{_ass_time(max(0.0, lines[0]['start'] - 2.5))},{_ass_time(lines[-1]['end'] + 1)},Band,,0,0,0,,"
+                  f"{{\\an7\\pos(0,0)\\1a&H78&\\blur{max(8, int(24 * scale))}\\p1}}m 0 {top} l {w} {top} {w} {bot} 0 {bot}{{\\p0}}")
     first = lines[0]["start"] if lines else total
     if first > 3:
         ev.append(f"Dialogue: 1,{_ass_time(0.3)},{_ass_time(min(6, first - 1.5))},Title,,0,0,0,,"
@@ -344,7 +352,7 @@ def export_video(song: dict, opts: dict, ctx: JobContext) -> dict:
         raise MediaError("ยังไม่มีไฟล์สำหรับเล่น ต้อง render ก่อน")
     if not has_filter("ass"):
         raise MediaError("FFmpeg ที่ติดตั้งไม่มี libass จึง export วิดีโอพร้อมเนื้อร้องไม่ได้ (ใช้ build 'full' ของ gyan.dev)")
-    res = "1080p" if opts.get("resolution") == "1080p" else "720p"
+    res = "720p" if opts.get("resolution") == "720p" else "1080p"
     w, h = (1920, 1080) if res == "1080p" else (1280, 720)
     total = sf.info(str(src / "instrumental.flac")).duration
     lr = db.one("SELECT data FROM lyrics WHERE song_id=?", song["id"])
@@ -390,11 +398,14 @@ def export_video(song: dict, opts: dict, ctx: JobContext) -> dict:
             af = f";[2:a]volume={float(guide):.1f}dB[g];[1:a][g]amix=inputs=2:normalize=0[a]"
         else:
             af = ";[1:a]anull[a]"
-        fc = f"{vf},format=yuv420p,ass=subs.ass:fontsdir=fonts[v]{af}"
+        # draw the lyrics in RGB (sharp edges), then convert to standard TV-range BT.709 for players
+        fc = (f"{vf},format=rgb24,ass=subs.ass:fontsdir=fonts,"
+              f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]{af}")
         name = f"{_slug(song['title'])}-karaoke-{res}-{stamp}.mp4"
         args += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}", "-c:v", "libx264",
-                 "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
-                 "-movflags", "+faststart", "out.mp4"]
+                 "-preset", "medium", "-crf", "17", "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
+                 "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                 "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "out.mp4"]
         storage.ensure_space(int(total * 1.5e6))
         run(args, duration=total, progress=lambda v, m: ctx.progress(v, f"Export วิดีโอ {res}"),
             cancel=ctx.is_canceled, label="export video", cwd=wd)

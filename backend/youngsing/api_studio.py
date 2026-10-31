@@ -458,10 +458,10 @@ class ExportIn(BaseModel):
     kind: str
     format: str = "wav"
     guide_db: float | None = None
-    resolution: str = "720p"
+    resolution: str = "1080p"
     background: str = "stage"
     position: str = "center"
-    font_size: int = Field(92, ge=36, le=140)
+    font_size: int = Field(100, ge=36, le=140)
     highlight_mode: str = "auto"
     color1: str = "#3A2508"
     color2: str = "#0D0D10"

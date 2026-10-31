@@ -408,7 +408,7 @@ function ExportPanel({ song, reload, live }: { song: any; reload: () => void; li
   const toast = useToast()
   const [publishLyrics, setPublishLyrics] = useState(true)
   const [aud, setAud] = useState({ format: 'wav', guide: false, guide_db: -12 })
-  const [vid, setVid] = useState({ resolution: '720p', background: song.keep_video && song.has_video ? 'video' : 'stage', position: song.keep_video && song.has_video ? 'bottom' : 'center', font_size: 92, highlight_mode: 'auto', guide: false, guide_db: -14, color1: '#3A2508', color2: '#0D0D10' })
+  const [vid, setVid] = useState({ resolution: '1080p', background: song.keep_video && song.has_video ? 'video' : 'stage', position: song.keep_video && song.has_video ? 'bottom' : 'center', font_size: 100, highlight_mode: 'auto', guide: false, guide_db: -14, color1: '#3A2508', color2: '#0D0D10' })
   const playable = song.assets.playback
   const exportJobs = live.filter((j) => j.type.startsWith('export'))
   const ex = async (body: any) => {
@@ -504,8 +504,8 @@ function ExportPanel({ song, reload, live }: { song: any; reload: () => void; li
           <label className="field">
             ความละเอียด
             <select className="input" value={vid.resolution} onChange={(e) => setVid({ ...vid, resolution: e.target.value })}>
-              <option value="720p">720p</option>
-              <option value="1080p">1080p</option>
+              <option value="1080p">1080p (แนะนำ — ตัวหนังสือคม)</option>
+              <option value="720p">720p (ไฟล์เล็กกว่า)</option>
             </select>
           </label>
           <label className="field">
