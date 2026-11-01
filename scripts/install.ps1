@@ -1,4 +1,4 @@
-<#
+﻿<#
 Young Sing installer (Windows 10/11, PowerShell 5.1+)
 
   powershell -ExecutionPolicy Bypass -File scripts\install.ps1            # auto: CUDA if an NVIDIA GPU is found

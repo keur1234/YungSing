@@ -15,3 +15,5 @@ mobile/offline/
 mobile/android/keystore.properties
 *.jks
 *.keystore
+# installer build tool (downloaded by scripts/build_installer.ps1)
+installer/bin/

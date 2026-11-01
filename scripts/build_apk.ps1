@@ -1,4 +1,4 @@
-# Build the Young Sing Android app (user mode) with the current published library inside.
+﻿# Build the Young Sing Android app (user mode) with the current published library inside.
 #   powershell -ExecutionPolicy Bypass -File scripts\build_apk.ps1            # export songs + build
 #   powershell -ExecutionPolicy Bypass -File scripts\build_apk.ps1 -SkipExport  # reuse mobile\offline
 # Output: dist\YoungSing-<date>.apk (debug-signed, for sideloading)

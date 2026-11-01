@@ -1,4 +1,4 @@
-<#
+﻿<#
   scripts\backup.ps1                 # database + metadata + lyrics + covers  -> data\backups\*.zip
   scripts\backup.ps1 -Media          # full backup including audio files (large)
   scripts\backup.ps1 -Restore file.zip
