@@ -58,25 +58,47 @@ export function psola(x: Float32Array, sr: number, f0At: (i: number) => number, 
   return out
 }
 
-/** Synthetic room impulse response: decaying stereo noise, darker in the tail. */
-export function reverbIR(ctx: BaseAudioContext, seconds: number): AudioBuffer {
-  const len = Math.round(ctx.sampleRate * seconds)
-  const ir = ctx.createBuffer(2, len, ctx.sampleRate)
+/**
+ * Synthetic room impulse response: a few early reflections, then decaying stereo noise.
+ * `seconds` = RT60 (time to fall 60 dB), `preMs` = gap before the reverb starts (keeps words clear),
+ * `tone` 0..1 = dark (soft walls) … bright (hard plate); high frequencies always die first.
+ */
+export function reverbIR(ctx: BaseAudioContext, seconds: number, preMs = 12, tone = 0.5): AudioBuffer {
+  const sr = ctx.sampleRate
+  const pre = Math.round((preMs / 1000) * sr)
+  const len = pre + Math.round(sr * seconds)
+  const ir = ctx.createBuffer(2, len, sr)
+  const k = 6.9 / seconds // amplitude falls 60 dB over `seconds`
+  const lp0 = 0.25 + 0.7 * tone // one-pole low-pass coefficient at the start of the tail
   for (let c = 0; c < 2; c++) {
     const d = ir.getChannelData(c)
     let lp = 0
     let seed = 1234 + c * 777
-    for (let i = 0; i < len; i++) {
+    for (let i = pre; i < len; i++) {
       seed = (seed * 1664525 + 1013904223) >>> 0
       const n = seed / 2 ** 31 - 1
-      const t = i / len
-      lp += (n - lp) * (0.9 - 0.75 * t) // high frequencies die first
-      const pre = i < ctx.sampleRate * 0.012 ? 0 : 1 // a short pre-delay keeps the voice clear
-      d[i] = lp * pre * Math.pow(1 - t, 3.2)
+      const t = (i - pre) / sr
+      lp += (n - lp) * Math.max(0.05, lp0 * Math.exp(-t * 1.5 / seconds))
+      d[i] = lp * Math.exp(-k * t) * 0.6
+    }
+    // early reflections: walls a few metres away, slightly different per ear
+    for (const [ms, g] of [[7, 0.5], [13, 0.35], [21, 0.28], [29 + c * 4, 0.2]]) {
+      const j = pre + Math.round((ms / 1000) * sr * Math.min(1.5, 0.6 + seconds / 3))
+      if (j < len) d[j] += g * (c ? -1 : 1) * (0.4 + tone * 0.6)
     }
   }
   return ir
 }
+
+/** One-tap reverb rooms; each sets length, pre-delay and tone (all adjustable afterwards). */
+export const REVERB_PRESETS: { name: string; time: number; pre: number; tone: number }[] = [
+  { name: 'ห้องเล็ก', time: 0.6, pre: 4, tone: 0.55 },
+  { name: 'ห้องนั่งเล่น', time: 1.1, pre: 12, tone: 0.5 },
+  { name: 'คาราโอเกะ', time: 1.6, pre: 18, tone: 0.6 },
+  { name: 'ฮอลล์', time: 2.6, pre: 28, tone: 0.45 },
+  { name: 'โบสถ์', time: 4.2, pre: 45, tone: 0.35 },
+  { name: 'เพลท (สตูดิโอ)', time: 1.8, pre: 0, tone: 0.85 },
+]
 
 export type HarmonyMode = 'off' | 'up3' | 'down3' | 'up5' | 'up3down3' | 'oct'
 
@@ -85,7 +107,10 @@ export interface FxSettings {
   music: number // 0..1
   guide: number // 0..1
   reverb: number // 0..1 wet
-  room: 'room' | 'hall'
+  room?: 'room' | 'hall' // older saved settings; replaced by the three below
+  reverbTime: number // seconds (RT60)
+  reverbPre: number // ms
+  reverbTone: number // 0 dark .. 1 bright
   echo: number // 0..1 wet
   echoMs: number
   eq: number[] // dB per EQ_FREQS band, −12..+12
@@ -93,7 +118,6 @@ export interface FxSettings {
   harmLevel: number // 0..1
 }
 
-export const ROOM_SECONDS = { room: 1.1, hall: 2.6 }
 
 /** 16 bands, 2/3 octave apart. */
 export const EQ_FREQS = [20, 32, 50, 80, 125, 200, 315, 500, 800, 1250, 2000, 3150, 5000, 8000, 12500, 16000]
@@ -167,7 +191,7 @@ export function voiceChain(ctx: BaseAudioContext, out: AudioNode, fx: FxSettings
   const dry = ctx.createGain()
   level.connect(dry).connect(out)
   const conv = ctx.createConvolver()
-  conv.buffer = reverbIR(ctx, ROOM_SECONDS[fx.room])
+  conv.buffer = reverbIR(ctx, fx.reverbTime, fx.reverbPre, fx.reverbTone)
   const wet = ctx.createGain()
   level.connect(conv).connect(wet).connect(out)
   const delay = ctx.createDelay(1.5)
@@ -179,7 +203,8 @@ export function voiceChain(ctx: BaseAudioContext, out: AudioNode, fx: FxSettings
   level.connect(delay)
   delay.connect(tone).connect(fb).connect(delay)
   tone.connect(echo).connect(out)
-  let room = fx.room
+  let irKey = `${fx.reverbTime}|${fx.reverbPre}|${fx.reverbTone}`
+  let irTimer: number | null = null
   const set = (f: FxSettings) => {
     eq.forEach((b, i) => (b.gain.value = f.eq?.[i] ?? 0))
     level.gain.value = f.voice
@@ -188,9 +213,14 @@ export function voiceChain(ctx: BaseAudioContext, out: AudioNode, fx: FxSettings
     echo.gain.value = f.echo * 0.7
     fb.gain.value = 0.25 + f.echo * 0.2
     delay.delayTime.value = f.echoMs / 1000
-    if (f.room !== room) {
-      room = f.room
-      conv.buffer = reverbIR(ctx, ROOM_SECONDS[f.room])
+    const key = `${f.reverbTime}|${f.reverbPre}|${f.reverbTone}`
+    if (key !== irKey) {
+      irKey = key
+      // rebuilding the room is cheap, but not on every pixel of a slider drag
+      if (irTimer != null) clearTimeout(irTimer)
+      const apply = () => (conv.buffer = reverbIR(ctx, f.reverbTime, f.reverbPre, f.reverbTone))
+      if (typeof window === 'undefined' || ctx instanceof OfflineAudioContext) apply()
+      else irTimer = window.setTimeout(apply, 120)
     }
   }
   set(fx)

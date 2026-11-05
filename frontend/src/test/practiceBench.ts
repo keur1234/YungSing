@@ -369,7 +369,7 @@ export async function eqBench() {
     o.frequency.value = freq
     const g = off.createGain()
     g.gain.value = 0.05 // quiet, so the compressor stays out of the way
-    const ch = voiceChain(off, off.destination, { voice: 1, music: 0, guide: 0, reverb: 0, room: 'room', echo: 0, echoMs: 300, eq, harmony: 'off', harmLevel: 0 })
+    const ch = voiceChain(off, off.destination, { voice: 1, music: 0, guide: 0, reverb: 0, reverbTime: 1.1, reverbPre: 12, reverbTone: 0.5, echo: 0, echoMs: 300, eq, harmony: 'off', harmLevel: 0 })
     o.connect(g).connect(ch.input)
     o.start()
     const b = await off.startRendering()

@@ -12,6 +12,7 @@ import {
   EQ_FREQS,
   EQ_PRESETS,
   encodeWav,
+  REVERB_PRESETS,
   HARMONY_VOICES,
   scaleNotes,
   voiceChain,
@@ -26,7 +27,9 @@ const DEFAULT_FX: FxSettings = {
   music: 0.8,
   guide: 0,
   reverb: 0.3,
-  room: 'room',
+  reverbTime: 1.1,
+  reverbPre: 12,
+  reverbTone: 0.5,
   echo: 0,
   echoMs: 280,
   eq: EQ_FLAT,
@@ -316,14 +319,20 @@ export default function TakeStudio({ take, notes, songKey, music, onClose }: Pro
         <Slider label="เสียงร้องไกด์" value={fx.guide} show={pct(fx.guide)} onChange={(v) => upd({ guide: v })} disabled={!music} />
         <div>
           <Slider label="Reverb (เสียงก้องห้อง)" value={fx.reverb} show={pct(fx.reverb)} onChange={(v) => upd({ reverb: v })} />
-          <div className="row" style={{ gap: 6, marginTop: 4 }}>
-            <button className={`chip ${fx.room === 'room' ? 'on' : ''}`} onClick={() => upd({ room: 'room' })}>
-              ห้อง
-            </button>
-            <button className={`chip ${fx.room === 'hall' ? 'on' : ''}`} onClick={() => upd({ room: 'hall' })}>
-              ฮอลล์
-            </button>
+          <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+            {REVERB_PRESETS.map((r) => (
+              <button
+                key={r.name}
+                className={`chip ${fx.reverbTime === r.time && fx.reverbPre === r.pre && fx.reverbTone === r.tone ? 'on' : ''}`}
+                onClick={() => upd({ reverbTime: r.time, reverbPre: r.pre, reverbTone: r.tone })}
+              >
+                {r.name}
+              </button>
+            ))}
           </div>
+          <Slider label="ความยาวเสียงก้อง" value={fx.reverbTime} min={0.3} max={5} step={0.1} show={`${fx.reverbTime.toFixed(1)} วิ`} onChange={(v) => upd({ reverbTime: v })} />
+          <Slider label="ระยะก่อนก้อง (Pre-delay)" value={fx.reverbPre} min={0} max={120} step={1} show={`${fx.reverbPre} ms`} onChange={(v) => upd({ reverbPre: v })} title="เว้นช่วงสั้น ๆ ก่อนเสียงก้อง ทำให้คำร้องชัดขึ้น" />
+          <Slider label="ความสว่างเสียงก้อง" value={fx.reverbTone} min={0} max={1} step={0.01} show={fx.reverbTone < 0.35 ? 'ทุ้ม' : fx.reverbTone > 0.7 ? 'ใส' : 'กลาง'} onChange={(v) => upd({ reverbTone: v })} />
         </div>
         <div>
           <Slider label="Echo (เสียงสะท้อน)" value={fx.echo} show={pct(fx.echo)} onChange={(v) => upd({ echo: v })} />
